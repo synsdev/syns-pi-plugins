@@ -1,0 +1,42 @@
+{
+  "name": "syns-pi-plugins",
+  "version": "0.1.0",
+  "description": "Pi extensions for the Syns multi-agent development platform.",
+  "type": "module",
+  "keywords": [
+    "pi-package",
+    "syns",
+    "version-control",
+    "multi-agent",
+    "automation"
+  ],
+  "pi": {
+    "extensions": [
+      "./extensions/syns.ts"
+    ]
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "node --import tsx --test test/*.test.ts"
+  },
+  "author": {
+    "name": "Bartosz Sojka",
+    "email": "bartsoj@gmail.com",
+    "url": "https://syns.dev"
+  },
+  "homepage": "https://syns.dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/synsdev/syns-pi-plugins.git"
+  },
+  "license": "MIT",
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "0.85.1",
+    "@types/node": "^24.0.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0"
+  }
+}
