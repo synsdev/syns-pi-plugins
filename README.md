@@ -4,16 +4,22 @@ A [Pi](https://pi.dev) package for the [Syns](https://syns.dev) multi-agent deve
 
 ## What it does
 
-The package contains one extension and two lifecycle bindings:
+The package contains one extension with two lifecycle bindings:
 
 | Pi event | Action |
 |:--|:--|
-| `session_start` | `syns pull --if-repo` |
-| `agent_settled` | `syns push --if-repo -m "<message>"` |
+| `session_start` | Installs `syns` if it is missing, then `syns pull --if-repo` |
+| `agent_end` | `syns sync --if-repo` — brings in the repository head and publishes everything written in the folder — once no messages are queued |
 
-`agent_settled` runs after retries, automatic compaction retries, and queued continuations have finished. A user request therefore produces at most one Syns push. An empty working tree produces no commit.
+It runs the commands a person would run and only maps the CLI's exit code to Pi:
 
-A Pi resource reload does not pull again. New, resumed, and forked sessions do.
+| `syns` exits | `session_start` | `agent_end` |
+|:--|:--|:--|
+| `0`: synced, no changes, or not a Syns folder | nothing | nothing |
+| `4`: resolution required | the CLI's instruction is added to the first prompt, asking the agent to finish the resolution before new work | the CLI's instruction is queued as a follow-up, so the agent continues within the same run, unless you aborted it |
+| anything else: a credential or permission failure, an unreachable server, a validation failure, attention required | a warning with the CLI's own line | a warning with the CLI's own line; the agent is not continued |
+
+Nothing publishes past a moved head until the agent runs `syns resolution continue`. The extension continues the agent every time sync reports a resolution, and the CLI bounds the rounds, ending with attention required.
 
 ## Install
 
@@ -21,33 +27,28 @@ A Pi resource reload does not pull again. New, resumed, and forked sessions do.
 pi install git:github.com/synsdev/syns-pi-plugins
 ```
 
-On the next Pi startup or `/reload`, the extension:
-
-1. installs the Syns CLI from `https://install.syns.dev/install.sh` when `syns` is missing (macOS and Linux),
-2. verifies the newly installed binary by its absolute `~/.cargo/bin/syns` path so it works immediately without restarting the shell,
-3. checks `syns whoami`, and, when needed, asks before starting `syns login`, which opens the browser and waits for device authorization,
-4. pulls the current repository, then enables the end-of-run push hook.
-
-Login is prompted only in interactive Pi or RPC mode. In print/JSON modes the extension explains that `syns login` is required instead of starting an interaction that cannot be answered.
+On the next Pi startup or `/reload`, the extension installs the Syns CLI from `https://install.syns.dev/install.sh` when `syns` is missing (macOS and Linux) and runs it from where it landed. Sign in once with `syns login`; the extension does not sign in for you.
 
 Pi packages run with the user's full permissions. Review the extension before installing it.
 
-## Configuration
+## Provenance
 
-Set `SYNS_PUSH_MESSAGE` to change the commit message. The default is `pi session`.
+Every publication records who published it. The extension sets `SYNS_INTEGRATION=pi`, `SYNS_RUN` (the session id) and `SYNS_TRIGGER` (`start` or `finish`) for its own runs. It also sets the same defaults, with `SYNS_TRIGGER=agent`, in the environment the agent's shell inherits, so a `syns resolution continue` the agent runs itself carries them too.
 
-```bash
-export SYNS_PUSH_MESSAGE="pi coding session"
-```
+Each is only a default: a value you set in your environment before starting Pi always wins. `SYNS_TASK`, if you set it, is sent alongside.
+
+## Requirements
+
+- Syns CLI 0.3.0 or newer (`syns upgrade`).
 
 ## Behavior contract
 
-- Outside a Syns repository, both commands are silent successful no-ops through `--if-repo`.
-- Pull and push run in Pi's current session working directory.
-- A Syns command failure is written to stderr but does not block or fail the Pi agent run.
-- If installation or authentication does not complete, the extension does not push at the end of that session.
-- Automatic CLI installation currently supports macOS and Linux; Windows users must install `syns` separately.
-- The package adds no tools, commands, skills, plan sharing, telemetry, or shared adapter layer.
+- Outside a Syns repository both commands are silent successful no-ops.
+- A successful pull or sync says nothing.
+- Only a resolution continues the agent; every other failure is a warning (on stderr in print and JSON modes).
+- Pull and sync run in Pi's current session working directory.
+- `SYNS_PUSH_MESSAGE` is no longer read: `syns sync` takes no commit message.
+- The package adds no tools, commands, skills, plan sharing or telemetry.
 
 ## Development
 

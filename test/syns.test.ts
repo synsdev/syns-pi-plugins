@@ -1,113 +1,194 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { createSynsExtension, type SynsCommandResult, type SynsRuntime } from "../extensions/syns.js";
+import { createSynsExtension, type SynsResult, type SynsRuntime } from "../extensions/syns.js";
 
-type Handler = (event: any, ctx: any) => Promise<void>;
+type Handler = (event: any, ctx: any) => Promise<any>;
+
+const INSTRUCTION = [
+  "The repository alice/proj advanced while this working copy held local work. Your local work is preserved: nothing was published and nothing was discarded.",
+  "",
+  "Recovery id: rec-1",
+  "Publish it with: syns resolution continue — continuing is what publishes; nothing is published until it runs.",
+].join("\n");
+
+const ok: SynsResult = { code: 0, output: "" };
 
 function harness(options: {
   env?: NodeJS.ProcessEnv;
+  results?: SynsResult[];
+  hasUI?: boolean;
+  onPath?: boolean;
+  installsTo?: string;
   platform?: NodeJS.Platform;
-  results?: SynsCommandResult[];
-  confirm?: boolean;
 } = {}) {
   const handlers = new Map<string, Handler>();
-  const calls: Array<{ command: string; args: string[]; cwd: string }> = [];
+  const calls: Array<{ command: string; args: string[]; env: NodeJS.ProcessEnv }> = [];
+  const notices: string[] = [];
   const warnings: string[] = [];
+  const followUps: Array<{ content: unknown; options: unknown }> = [];
   const results = [...(options.results ?? [])];
-
-  const pi = {
-    on(event: string, handler: Handler) {
-      handlers.set(event, handler);
-    },
-  } as unknown as ExtensionAPI;
+  const env: NodeJS.ProcessEnv = { HOME: "/home/alice", ...options.env };
+  let installed: string | null = null;
+  let pending = false;
 
   const runtime: SynsRuntime = {
-    env: options.env ?? {},
+    env,
     platform: options.platform ?? "darwin",
-    async exec(command, args, commandOptions) {
-      calls.push({ command, args, cwd: commandOptions.cwd });
-      return results.shift() ?? { code: 0, stdout: "", stderr: "" };
+    async run(command, args, runOptions) {
+      calls.push({ command, args, env: runOptions.env });
+      if (args[0] === "--help") return { code: options.onPath === false ? 127 : 0, output: "" };
+      if (command === "sh") {
+        installed = options.installsTo ?? null;
+        return { code: installed ? 0 : 1, output: "" };
+      }
+      return results.shift() ?? ok;
     },
-    warn(message) {
-      warnings.push(message);
-    },
+    exists: (path) => path === installed,
+    warn: (message) => { warnings.push(message); },
   };
 
+  const pi = {
+    on(event: string, handler: Handler) { handlers.set(event, handler); },
+    sendUserMessage(content: unknown, sendOptions: unknown) { followUps.push({ content, options: sendOptions }); },
+  } as unknown as ExtensionAPI;
   createSynsExtension(runtime)(pi);
+
   const ctx = {
     cwd: "/work/repo",
-    hasUI: true,
-    ui: { confirm: async () => options.confirm ?? true },
+    hasUI: options.hasUI ?? true,
+    ui: { notify: (message: string) => { notices.push(message); } },
+    sessionManager: { getSessionId: () => "sess-1" },
+    hasPendingMessages: () => pending,
+    signal: undefined as AbortSignal | undefined,
   };
-  return { handlers, calls, warnings, ctx };
+  const syncs = () => calls.filter((call) => call.args[0] === "pull" || call.args[0] === "sync");
+  return {
+    env,
+    calls,
+    syncs,
+    notices,
+    warnings,
+    followUps,
+    answers: (...more: SynsResult[]) => { results.push(...more); },
+    queued: (value: boolean) => { pending = value; },
+    start: () => handlers.get("session_start")!({ reason: "startup" }, ctx),
+    beforeAgentStart: () => handlers.get("before_agent_start")!({ type: "before_agent_start", prompt: "hi", systemPrompt: "" }, ctx),
+    end: (messages: unknown[] = []) => handlers.get("agent_end")!({ type: "agent_end", messages }, ctx),
+  };
 }
 
-test("pulls when Syns is installed and authenticated", async () => {
+const provenance = (env: NodeJS.ProcessEnv) => [env.SYNS_INTEGRATION, env.SYNS_RUN, env.SYNS_TRIGGER];
+
+test("a session start pulls with start provenance and says nothing when it lands", async () => {
+  const h = harness({ results: [{ code: 0, output: "Pulled alice/proj: 1 downloaded, 2 unchanged, 0 deleted" }] });
+  await h.start();
+  assert.deepEqual(h.syncs().map((call) => [call.command, call.args]), [["syns", ["pull", "--if-repo"]]]);
+  assert.deepEqual(provenance(h.syncs()[0].env), ["pi", "sess-1", "start"]);
+  assert.deepEqual([h.notices, h.warnings, h.followUps], [[], [], []]);
+});
+
+test("the agent's own shell gets the session's provenance with the trigger agent", async () => {
   const h = harness();
-  await h.handlers.get("session_start")!({ reason: "startup" }, h.ctx);
-  assert.deepEqual(h.calls.map(({ command, args }) => [command, args]), [
-    ["syns", ["--help"]],
-    ["syns", ["whoami", "--json"]],
-    ["syns", ["pull", "--if-repo"]],
+  await h.start();
+  assert.deepEqual(provenance(h.env), ["pi", "sess-1", "agent"]);
+});
+
+test("an agent run's end syncs with finish provenance and says nothing when it lands", async () => {
+  const h = harness();
+  await h.start();
+  h.answers({ code: 0, output: "Synced alice/proj: published 1a2b3c4d (version 2)" }, ok);
+  await h.end();
+  await h.end();
+  assert.deepEqual(h.syncs().slice(1).map((call) => call.args), [["sync", "--if-repo"], ["sync", "--if-repo"]]);
+  assert.deepEqual(provenance(h.syncs()[1].env), ["pi", "sess-1", "finish"]);
+  assert.deepEqual([h.notices, h.warnings, h.followUps], [[], [], []]);
+});
+
+test("provenance the person set wins everywhere", async () => {
+  const h = harness({ env: { SYNS_INTEGRATION: "my-rig", SYNS_TRIGGER: "cron" } });
+  await h.start();
+  await h.end();
+  assert.deepEqual(provenance(h.syncs()[0].env), ["my-rig", "sess-1", "cron"]);
+  assert.deepEqual(provenance(h.syncs()[1].env), ["my-rig", "sess-1", "cron"]);
+  assert.deepEqual(provenance(h.env), ["my-rig", "sess-1", "cron"]);
+});
+
+test("a run with messages still queued does not sync yet", async () => {
+  const h = harness();
+  await h.start();
+  h.queued(true);
+  await h.end();
+  assert.equal(h.syncs().length, 1);
+});
+
+test("resolution required at a run's end continues the agent with the CLI's output, every time", async () => {
+  const h = harness();
+  await h.start();
+  h.answers({ code: 4, output: INSTRUCTION }, { code: 4, output: INSTRUCTION });
+  await h.end();
+  await h.end();
+  assert.deepEqual(h.followUps, [
+    { content: INSTRUCTION, options: { deliverAs: "followUp" } },
+    { content: INSTRUCTION, options: { deliverAs: "followUp" } },
+  ]);
+  assert.deepEqual(h.notices, []);
+});
+
+test("a run the person aborted is not continued", async () => {
+  const h = harness();
+  await h.start();
+  h.answers({ code: 4, output: INSTRUCTION });
+  await h.end([{ role: "assistant", stopReason: "aborted" }]);
+  assert.equal(h.followUps.length, 0);
+  assert.equal(h.notices[0], `Syns: ${INSTRUCTION}`);
+});
+
+test("a resolution pending at session start reaches the first prompt once", async () => {
+  const h = harness({ results: [{ code: 4, output: INSTRUCTION }] });
+  await h.start();
+  const first = await h.beforeAgentStart();
+  assert.equal(first.message.customType, "syns-resolution");
+  assert.equal(first.message.content, `A Syns resolution is pending in this folder. Finish it before new work.\n\n${INSTRUCTION}`);
+  assert.equal(await h.beforeAgentStart(), undefined);
+});
+
+test("each failure is shown to the person with the CLI's own line and never continues the agent", async () => {
+  const lines = [
+    { code: 1, output: "error: authentication required — run 'syns login' first" },
+    { code: 3, output: "error: could not reach server at http://127.0.0.1:8099" },
+    { code: 1, output: "error: server error (422): validation_error" },
+    { code: 5, output: "error: attention required for alice/proj: the repository kept moving past every continuation round" },
+  ];
+  const h = harness();
+  await h.start();
+  h.answers(...lines);
+  for (let i = 0; i < lines.length; i++) await h.end();
+  assert.deepEqual(h.notices, lines.map(({ output }) => `Syns: ${output}`));
+  assert.equal(h.followUps.length, 0);
+});
+
+test("without a UI a failure goes to the warning stream", async () => {
+  const h = harness({ hasUI: false, results: [{ code: 3, output: "error: could not reach server at http://x" }] });
+  await h.start();
+  assert.deepEqual(h.warnings, ["Syns: error: could not reach server at http://x"]);
+});
+
+test("a missing CLI is installed once and run from where it landed", async () => {
+  const h = harness({ onPath: false, installsTo: "/home/alice/.cargo/bin/syns" });
+  await h.start();
+  assert.deepEqual(h.calls.map((call) => [call.command, call.args[0]]), [
+    ["syns", "--help"],
+    ["sh", "-c"],
+    ["/home/alice/.cargo/bin/syns", "pull"],
   ]);
 });
 
-test("installs Syns, verifies its absolute path, logs in, and pulls in one session", async () => {
-  const failed = { code: 127, stdout: "", stderr: "not found" };
-  const ok = { code: 0, stdout: "", stderr: "" };
-  const unauthenticated = { code: 1, stdout: "", stderr: "not authenticated" };
-  const h = harness({
-    env: { HOME: "/home/alice" },
-    results: [failed, ok, ok, unauthenticated, ok, ok],
-  });
-
-  await h.handlers.get("session_start")!({ reason: "reload" }, h.ctx);
-  assert.deepEqual(h.calls.map(({ command, args }) => [command, args]), [
-    ["syns", ["--help"]],
-    ["sh", ["-c", "curl -fsSL https://install.syns.dev/install.sh | sh"]],
-    ["/home/alice/.cargo/bin/syns", ["--help"]],
-    ["/home/alice/.cargo/bin/syns", ["whoami", "--json"]],
-    ["/home/alice/.cargo/bin/syns", ["login"]],
-    ["/home/alice/.cargo/bin/syns", ["pull", "--if-repo"]],
-  ]);
-});
-
-test("does not attempt login without UI", async () => {
-  const h = harness({ results: [
-    { code: 0, stdout: "", stderr: "" },
-    { code: 1, stdout: "", stderr: "not authenticated" },
-  ] });
-  h.ctx.hasUI = false;
-  await h.handlers.get("session_start")!({ reason: "startup" }, h.ctx);
-  assert.equal(h.calls.some((call) => call.args[0] === "login"), false);
-  assert.match(h.warnings[0] ?? "", /login is required/);
-});
-
-test("pushes after setup and the complete agent run settles", async () => {
-  const h = harness({ env: { SYNS_PUSH_MESSAGE: "custom message" } });
-  await h.handlers.get("session_start")!({ reason: "startup" }, h.ctx);
-  h.calls.length = 0;
-  await h.handlers.get("agent_settled")!({}, h.ctx);
-  assert.deepEqual(h.calls, [{
-    command: "syns",
-    args: ["push", "--if-repo", "-m", "custom message"],
-    cwd: "/work/repo",
-  }]);
-});
-
-test("does not push when setup did not complete", async () => {
-  const failed = { code: 127, stdout: "", stderr: "not found" };
-  const h = harness({ platform: "win32", results: [failed] });
-  await h.handlers.get("session_start")!({ reason: "startup" }, h.ctx);
-  await h.handlers.get("agent_settled")!({}, h.ctx);
-  assert.equal(h.calls.some((call) => call.args[0] === "push"), false);
-});
-
-test("reports Syns failures without throwing into Pi", async () => {
-  const ok = { code: 0, stdout: "", stderr: "" };
-  const h = harness({ results: [ok, ok, ok, { code: 3, stdout: "", stderr: "network unavailable" }] });
-  await h.handlers.get("session_start")!({ reason: "startup" }, h.ctx);
-  await h.handlers.get("agent_settled")!({}, h.ctx);
-  assert.deepEqual(h.warnings, ["Syns push failed: network unavailable"]);
+test("with no CLI to be had the person is told once and runs end quietly", async () => {
+  const h = harness({ onPath: false });
+  await h.start();
+  await h.end();
+  assert.equal(h.notices.length, 1);
+  assert.match(h.notices[0], /not installed/);
+  assert.equal(h.syncs().length, 0);
 });
