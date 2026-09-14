@@ -122,17 +122,18 @@ test("a run with messages still queued does not sync yet", async () => {
   assert.equal(h.syncs().length, 1);
 });
 
-test("resolution required at a run's end continues the agent with the CLI's output, every time", async () => {
+test("resolution required at a run's end continues the agent once per turn, and again after the next prompt", async () => {
   const h = harness();
   await h.start();
-  h.answers({ code: 4, output: INSTRUCTION }, { code: 4, output: INSTRUCTION });
+  await h.beforeAgentStart();
+  h.answers({ code: 4, output: INSTRUCTION }, { code: 4, output: INSTRUCTION }, { code: 4, output: INSTRUCTION });
   await h.end();
   await h.end();
-  assert.deepEqual(h.followUps, [
-    { content: INSTRUCTION, options: { deliverAs: "followUp" } },
-    { content: INSTRUCTION, options: { deliverAs: "followUp" } },
-  ]);
-  assert.deepEqual(h.notices, []);
+  assert.deepEqual(h.followUps, [{ content: INSTRUCTION, options: { deliverAs: "followUp" } }]);
+  assert.deepEqual(h.notices, [`Syns: a resolution is still pending after the agent was asked once this turn.\n\n${INSTRUCTION}`]);
+  await h.beforeAgentStart();
+  await h.end();
+  assert.equal(h.followUps.length, 2);
 });
 
 test("a run the person aborted is not continued", async () => {

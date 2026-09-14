@@ -19,7 +19,7 @@ It runs the commands a person would run and only maps the CLI's exit code to Pi:
 | `4`: resolution required | the CLI's instruction is added to the first prompt, asking the agent to finish the resolution before new work | the CLI's instruction is queued as a follow-up, so the agent continues within the same run, unless you aborted it |
 | anything else: a credential or permission failure, an unreachable server, a validation failure, attention required | a warning with the CLI's own line | a warning with the CLI's own line; the agent is not continued |
 
-Nothing publishes past a moved head until the agent runs `syns resolution continue`. The extension continues the agent every time sync reports a resolution, and the CLI bounds the rounds, ending with attention required.
+Nothing publishes past a moved head until the agent runs `syns resolution continue`. The extension continues the agent once per turn. If a run ends again in the same turn with the resolution unfinished, you get a warning instead, and your next prompt starts over.
 
 ## Install
 

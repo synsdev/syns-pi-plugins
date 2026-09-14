@@ -7,7 +7,8 @@ import { join } from "node:path";
 // run ends — the commands a person runs. The extension maps their exit code to
 // Pi and nothing more:
 // - 0 (synced, no changes, not a Syns folder) says nothing;
-// - 4 (resolution required) continues the agent with the CLI's own output;
+// - 4 (resolution required) continues the agent with the CLI's own output,
+//   once per turn: asked again in the same turn, it tells the person instead;
 // - anything else is shown to the person and does not continue the agent.
 // SYNS_INTEGRATION, SYNS_RUN and SYNS_TRIGGER default to `pi`, the session and
 // `start`/`finish` — and to `agent` in the agent's own shell — wherever the
@@ -43,6 +44,7 @@ export function createSynsExtension(runtime: SynsRuntime) {
     const personal = Object.fromEntries(PROVENANCE.map((name) => [name, runtime.env[name]]));
     let syns: string | null = null;
     let pendingAtStart: string | null = null;
+    let continuedThisTurn = false;
 
     const provenance = (ctx: ExtensionContext, trigger: string) => ({
       SYNS_INTEGRATION: personal.SYNS_INTEGRATION || INTEGRATION,
@@ -94,7 +96,10 @@ export function createSynsExtension(runtime: SynsRuntime) {
       report(ctx, output);
     });
 
+    // Pi emits before_agent_start for a prompt the person sent, not for a queued follow-up,
+    // so it marks the start of a turn.
     pi.on("before_agent_start", async () => {
+      continuedThisTurn = false;
       if (!pendingAtStart) return;
       const content = pendingAtStart;
       pendingAtStart = null;
@@ -106,6 +111,11 @@ export function createSynsExtension(runtime: SynsRuntime) {
       const { code, output } = await run(ctx, "sync", "finish");
       if (code === 0) return;
       if (code === RESOLUTION_REQUIRED && !wasAborted(event.messages, ctx)) {
+        if (continuedThisTurn) {
+          report(ctx, `a resolution is still pending after the agent was asked once this turn.\n\n${output}`);
+          return;
+        }
+        continuedThisTurn = true;
         pi.sendUserMessage(output, { deliverAs: "followUp" });
         return;
       }
