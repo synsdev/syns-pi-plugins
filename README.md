@@ -48,7 +48,7 @@ Each is only a default: a value you set in your environment before starting Pi a
 - Only a resolution continues the agent; every other failure is a warning (on stderr in print and JSON modes).
 - Pull and sync run in Pi's current session working directory.
 - `SYNS_PUSH_MESSAGE` is no longer read: `syns sync` takes no commit message.
-- The package adds no tools, commands, skills, plan sharing or telemetry.
+- The package adds no tools, commands, skills or telemetry.
 
 ## Development
 
