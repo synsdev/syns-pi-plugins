@@ -14,6 +14,9 @@ const INSTRUCTION = [
 
 const ok: SynsResult = { code: 0, output: "" };
 
+const LINE = "This folder is a Syns workspace, shown on syns.dev. Before you build or change its pages, run `syns guide`.";
+const PULLED: SynsResult = { code: 0, output: "Pulled alice/proj: 1 downloaded, 2 unchanged, 0 deleted" };
+
 function harness(options: {
   env?: NodeJS.ProcessEnv;
   results?: SynsResult[];
@@ -21,6 +24,8 @@ function harness(options: {
   onPath?: boolean;
   installsTo?: string;
   platform?: NodeJS.Platform;
+  /** The exit of `syns guide --help`: 0 on a CLI that has the command, 2 on one that does not. */
+  guideCode?: number;
 } = {}) {
   const handlers = new Map<string, Handler>();
   const calls: Array<{ command: string; args: string[]; env: NodeJS.ProcessEnv }> = [];
@@ -38,6 +43,7 @@ function harness(options: {
     async run(command, args, runOptions) {
       calls.push({ command, args, env: runOptions.env });
       if (args[0] === "--help") return { code: options.onPath === false ? 127 : 0, output: "" };
+      if (args[0] === "guide") return { code: options.guideCode ?? 0, output: "" };
       if (command === "sh") {
         installed = options.installsTo ?? null;
         return { code: installed ? 0 : 1, output: "" };
@@ -146,12 +152,52 @@ test("a run the person aborted is not continued", async () => {
 });
 
 test("a resolution pending at session start reaches the first prompt once", async () => {
-  const h = harness({ results: [{ code: 4, output: INSTRUCTION }] });
+  const h = harness({ results: [{ code: 4, output: INSTRUCTION }], guideCode: 2 });
   await h.start();
   const first = await h.beforeAgentStart();
   assert.equal(first.message.customType, "syns-resolution");
   assert.equal(first.message.content, `A Syns resolution is pending in this folder. Finish it before new work.\n\n${INSTRUCTION}`);
   assert.equal(await h.beforeAgentStart(), undefined);
+});
+
+test("a session start that lands in a Syns folder tells the model, hidden, to run syns guide, once", async () => {
+  const h = harness({ results: [PULLED] });
+  await h.start();
+  assert.ok(h.calls.some((call) => call.args.join(" ") === "guide --help"));
+  const first = await h.beforeAgentStart();
+  assert.deepEqual(first, { message: { customType: "syns-guide", content: LINE, display: false } });
+  assert.equal(await h.beforeAgentStart(), undefined);
+  assert.deepEqual([h.notices, h.warnings, h.followUps], [[], [], []]);
+});
+
+test("outside a Syns folder the session start names nothing", async () => {
+  const h = harness({ results: [ok] });
+  await h.start();
+  assert.equal(await h.beforeAgentStart(), undefined);
+  assert.ok(!h.calls.some((call) => call.args[0] === "guide"));
+});
+
+test("a resolution pending at session start is followed by the line naming syns guide", async () => {
+  const h = harness({ results: [{ code: 4, output: INSTRUCTION }] });
+  await h.start();
+  const first = await h.beforeAgentStart();
+  assert.deepEqual(first, {
+    message: {
+      customType: "syns-resolution",
+      content: `A Syns resolution is pending in this folder. Finish it before new work.\n\n${INSTRUCTION}\n\n${LINE}`,
+      display: true,
+    },
+  });
+});
+
+test("a CLI without syns guide gets no line", async () => {
+  const landed = harness({ results: [PULLED], guideCode: 2 });
+  await landed.start();
+  assert.equal(await landed.beforeAgentStart(), undefined);
+  const pending = harness({ results: [{ code: 4, output: INSTRUCTION }], guideCode: 2 });
+  await pending.start();
+  const first = await pending.beforeAgentStart();
+  assert.equal(first.message.content, `A Syns resolution is pending in this folder. Finish it before new work.\n\n${INSTRUCTION}`);
 });
 
 test("each failure is shown to the person with the CLI's own line and never continues the agent", async () => {

@@ -6,9 +6,12 @@ import { join } from "node:path";
 // Syns for Pi: `syns pull` when a session starts and `syns sync` when an agent
 // run ends — the commands a person runs. The extension maps their exit code to
 // Pi and nothing more:
-// - 0 (synced, no changes, not a Syns folder) says nothing;
+// - 0 (synced, no changes, not a Syns folder) says nothing to the person; at
+//   a session start in a Syns folder, with a CLI that has `syns guide`, the
+//   model gets one hidden line naming it;
 // - 4 (resolution required) continues the agent with the CLI's own output,
 //   once per turn: asked again in the same turn, it tells the person instead;
+//   at a session start, followed by that line;
 // - anything else is shown to the person and does not continue the agent.
 // SYNS_INTEGRATION, SYNS_RUN and SYNS_TRIGGER default to `pi`, the session and
 // `start`/`finish` — and to `agent` in the agent's own shell — wherever the
@@ -18,6 +21,7 @@ const INTEGRATION = "pi";
 const RESOLUTION_REQUIRED = 4;
 const INSTALL_COMMAND = "curl -fsSL https://install.syns.dev/install.sh | sh";
 const PROVENANCE = ["SYNS_INTEGRATION", "SYNS_RUN", "SYNS_TRIGGER"] as const;
+const GUIDE_LINE = "This folder is a Syns workspace, shown on syns.dev. Before you build or change its pages, run `syns guide`.";
 
 export interface SynsResult {
   code: number;
@@ -43,7 +47,7 @@ export function createSynsExtension(runtime: SynsRuntime) {
   return function synsExtension(pi: ExtensionAPI): void {
     const personal = Object.fromEntries(PROVENANCE.map((name) => [name, runtime.env[name]]));
     let syns: string | null = null;
-    let pendingAtStart: string | null = null;
+    let pendingAtStart: { customType: string; content: string; display: boolean } | null = null;
     let continuedThisTurn = false;
 
     const provenance = (ctx: ExtensionContext, trigger: string) => ({
@@ -88,9 +92,19 @@ export function createSynsExtension(runtime: SynsRuntime) {
       }
       Object.assign(runtime.env, provenance(ctx, "agent"));
       const { code, output } = await run(ctx, "pull", "start");
-      if (code === 0) return;
+      // Whether this CLI has `syns guide`: an older one gets no pointer to a command it lacks.
+      const guided = async () =>
+        (await runtime.run(syns!, ["guide", "--help"], { cwd: ctx.cwd, env: runtime.env })).code === 0;
+      if (code === 0) {
+        // A pull that wrote anything stood in a Syns folder; outside one it writes nothing.
+        if (output !== "" && (await guided()))
+          pendingAtStart = { customType: "syns-guide", content: GUIDE_LINE, display: false };
+        return;
+      }
       if (code === RESOLUTION_REQUIRED) {
-        pendingAtStart = `A Syns resolution is pending in this folder. Finish it before new work.\n\n${output}`;
+        const instruction = `A Syns resolution is pending in this folder. Finish it before new work.\n\n${output}`;
+        const content = (await guided()) ? `${instruction}\n\n${GUIDE_LINE}` : instruction;
+        pendingAtStart = { customType: "syns-resolution", content, display: true };
         return;
       }
       report(ctx, output);
@@ -101,9 +115,9 @@ export function createSynsExtension(runtime: SynsRuntime) {
     pi.on("before_agent_start", async () => {
       continuedThisTurn = false;
       if (!pendingAtStart) return;
-      const content = pendingAtStart;
+      const message = pendingAtStart;
       pendingAtStart = null;
-      return { message: { customType: "syns-resolution", content, display: true } };
+      return { message };
     });
 
     pi.on("agent_end", async (event, ctx) => {

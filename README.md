@@ -15,8 +15,8 @@ It runs the commands a person would run and only maps the CLI's exit code to Pi:
 
 | `syns` exits | `session_start` | `agent_end` |
 |:--|:--|:--|
-| `0`: synced, no changes, or not a Syns folder | nothing | nothing |
-| `4`: resolution required | the CLI's instruction is added to the first prompt, asking the agent to finish the resolution before new work | the CLI's instruction is queued as a follow-up, so the agent continues within the same run, unless you aborted it |
+| `0`: synced, no changes, or not a Syns folder | in a Syns folder, one line naming `syns guide` goes to the model with the first prompt, hidden from you; elsewhere nothing | nothing |
+| `4`: resolution required | the CLI's instruction is added to the first prompt, asking the agent to finish the resolution before new work, then the line naming `syns guide` | the CLI's instruction is queued as a follow-up, so the agent continues within the same run, unless you aborted it |
 | anything else: a credential or permission failure, an unreachable server, a validation failure, attention required | a warning with the CLI's own line | a warning with the CLI's own line; the agent is not continued |
 
 Nothing publishes past a moved head until the agent runs `syns resolution continue`. The extension continues the agent once per turn. If a run ends again in the same turn with the resolution unfinished, you get a warning instead, and your next prompt starts over.
@@ -44,7 +44,7 @@ Each is only a default: a value you set in your environment before starting Pi a
 ## Behavior contract
 
 - Outside a Syns repository both commands are silent successful no-ops.
-- A successful pull or sync says nothing.
+- A successful pull or sync says nothing to you; in a Syns folder, the session start gives the model one hidden line naming `syns guide`, where the CLI has that command.
 - Only a resolution continues the agent; every other failure is a warning (on stderr in print and JSON modes).
 - Pull and sync run in Pi's current session working directory.
 - `SYNS_PUSH_MESSAGE` is no longer read: `syns sync` takes no commit message.
