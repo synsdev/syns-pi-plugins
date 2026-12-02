@@ -1,6 +1,6 @@
 {
   "name": "syns-pi-plugins",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Pi extensions for the Syns multi-agent development platform.",
   "type": "module",
   "keywords": [

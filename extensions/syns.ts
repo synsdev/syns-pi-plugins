@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 
 // Syns for Pi: `syns pull` when a session starts and `syns sync` when an agent
 // run ends — the commands a person runs. The extension maps their exit code to
@@ -65,11 +65,13 @@ export function createSynsExtension(runtime: SynsRuntime) {
       else runtime.warn(message);
     }
 
+    // Where the installer puts the CLI, in the order every Syns host looks after PATH.
     function installed(): string | null {
       const home = runtime.env.HOME ?? "";
+      const cargo = runtime.env.CARGO_HOME || (home ? join(home, ".cargo") : "");
       const candidates = [
         runtime.env.SYNS_INSTALL_DIR ? join(runtime.env.SYNS_INSTALL_DIR, "bin", "syns") : "",
-        home ? join(home, ".cargo", "bin", "syns") : "",
+        cargo ? join(cargo, "bin", "syns") : "",
         home ? join(home, ".local", "bin", "syns") : "",
       ];
       return candidates.find((candidate) => candidate && runtime.exists(candidate)) ?? null;
@@ -91,6 +93,10 @@ export function createSynsExtension(runtime: SynsRuntime) {
         return;
       }
       Object.assign(runtime.env, provenance(ctx, "agent"));
+      // A CLI found off PATH goes on the agent's own PATH too, after what is there.
+      const folder = syns === "syns" ? "" : dirname(syns);
+      if (folder && !(runtime.env.PATH ?? "").split(delimiter).includes(folder))
+        runtime.env.PATH = [runtime.env.PATH, folder].filter(Boolean).join(delimiter);
       const { code, output } = await run(ctx, "pull", "start");
       // Whether this CLI has `syns guide`: an older one gets no pointer to a command it lacks.
       const guided = async () =>

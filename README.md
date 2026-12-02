@@ -27,7 +27,7 @@ Nothing publishes past a moved head until the agent runs `syns resolution contin
 pi install git:github.com/synsdev/syns-pi-plugins
 ```
 
-On the next Pi startup or `/reload`, the extension installs the Syns CLI from `https://install.syns.dev/install.sh` when `syns` is missing (macOS and Linux) and runs it from where it landed. Sign in once with `syns login`; the extension does not sign in for you.
+On the next Pi startup or `/reload`, the extension installs the Syns CLI from `https://install.syns.dev/install.sh` when `syns` is missing (macOS and Linux) and runs it from where it landed. It finds `syns` on your `PATH`, else in `$SYNS_INSTALL_DIR/bin`, `$CARGO_HOME/bin` (or `~/.cargo/bin`), then `~/.local/bin`; found there, its folder is also put on the agent's `PATH`. Sign in once with `syns login`; the extension does not sign in for you.
 
 Pi packages run with the user's full permissions. Review the extension before installing it.
 

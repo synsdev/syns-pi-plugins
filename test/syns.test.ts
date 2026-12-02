@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { delimiter } from "node:path";
 import test from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createSynsExtension, type SynsResult, type SynsRuntime } from "../extensions/syns.js";
@@ -23,6 +24,8 @@ function harness(options: {
   hasUI?: boolean;
   onPath?: boolean;
   installsTo?: string;
+  /** Where the CLI already is, off PATH. */
+  at?: string;
   platform?: NodeJS.Platform;
   /** The exit of `syns guide --help`: 0 on a CLI that has the command, 2 on one that does not. */
   guideCode?: number;
@@ -34,7 +37,7 @@ function harness(options: {
   const followUps: Array<{ content: unknown; options: unknown }> = [];
   const results = [...(options.results ?? [])];
   const env: NodeJS.ProcessEnv = { HOME: "/home/alice", ...options.env };
-  let installed: string | null = null;
+  let installed: string | null = options.at ?? null;
   let pending = false;
 
   const runtime: SynsRuntime = {
@@ -229,6 +232,56 @@ test("a missing CLI is installed once and run from where it landed", async () =>
     ["sh", "-c"],
     ["/home/alice/.cargo/bin/syns", "pull"],
   ]);
+});
+
+for (const [where, at, env] of [
+  ["~/.cargo/bin", "/home/alice/.cargo/bin/syns", {}],
+  ["$CARGO_HOME/bin", "/opt/cargo/bin/syns", { CARGO_HOME: "/opt/cargo" }],
+] as const) {
+  test(`a CLI in ${where}, off PATH, is found: the session start pulls and a run's end syncs`, async () => {
+    const h = harness({ onPath: false, at, env });
+    await h.start();
+    await h.end();
+    assert.deepEqual(h.calls.map((call) => [call.command, call.args[0]]), [
+      ["syns", "--help"],
+      [at, "pull"],
+      [at, "sync"],
+    ]);
+    assert.deepEqual([h.notices, h.warnings], [[], []]);
+  });
+}
+
+test("a missing CLI installed into $CARGO_HOME/bin is run from there in the same session start", async () => {
+  const h = harness({ onPath: false, env: { CARGO_HOME: "/opt/cargo" }, installsTo: "/opt/cargo/bin/syns" });
+  await h.start();
+  assert.deepEqual(h.calls.map((call) => [call.command, call.args[0]]), [
+    ["syns", "--help"],
+    ["sh", "-c"],
+    ["/opt/cargo/bin/syns", "pull"],
+  ]);
+});
+
+test("a CLI on PATH wins over one in ~/.cargo/bin", async () => {
+  const h = harness({ at: "/home/alice/.cargo/bin/syns", env: { PATH: "/usr/bin:/bin" } });
+  await h.start();
+  await h.end();
+  assert.deepEqual(h.syncs().map((call) => call.command), ["syns", "syns"]);
+  assert.equal(h.env.PATH, "/usr/bin:/bin");
+});
+
+test("a CLI found off PATH is put on the agent's own PATH, once", async () => {
+  const h = harness({ onPath: false, at: "/home/alice/.cargo/bin/syns", env: { PATH: "/usr/bin:/bin" } });
+  await h.start();
+  await h.start();
+  assert.equal(h.env.PATH, ["/usr/bin", "/bin", "/home/alice/.cargo/bin"].join(delimiter));
+});
+
+test("a CLI installed into a folder already on PATH leaves the agent's PATH alone", async () => {
+  const path = ["/home/alice/.cargo/bin", "/usr/bin"].join(delimiter);
+  const h = harness({ onPath: false, installsTo: "/home/alice/.cargo/bin/syns", env: { PATH: path } });
+  await h.start();
+  assert.equal(h.syncs()[0].command, "/home/alice/.cargo/bin/syns");
+  assert.equal(h.env.PATH, path);
 });
 
 test("with no CLI to be had the person is told once and runs end quietly", async () => {
